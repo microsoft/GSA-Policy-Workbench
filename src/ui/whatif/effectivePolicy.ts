@@ -119,7 +119,7 @@ export interface EffectiveResult {
 /** Strip scheme + path from a destination query, leaving the host. */
 function toHost(query: string): string {
   const noScheme = query.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  return noScheme.split('/')[0];
+  return noScheme.split(/[/?#]/, 1)[0];
 }
 
 /** Match a host against an FQDN rule value, honouring `*` and `*.suffix`. */
@@ -390,7 +390,10 @@ function evaluateAcquisitionForType(
     for (const rule of link.policy?.policyRules ?? []) {
       // Disabled service group: all its destinations are bypassed regardless of rule action.
       const effectiveBypass = link.state === 'disabled' || rule.action === 'bypass';
-      (effectiveBypass ? bypassRules : forwardRules).push({ rule, serviceGroup: groupName });
+      (effectiveBypass ? bypassRules : forwardRules).push({
+        rule: effectiveBypass ? { ...rule, action: 'bypass' } : rule,
+        serviceGroup: groupName,
+      });
     }
   }
   if (bypassRules.length === 0 && forwardRules.length === 0) {
@@ -416,8 +419,6 @@ function evaluateAcquisitionForType(
         match,
       };
     }
-    // Disabled group's rules carry action from the original rule but we forced them to bypass above;
-    // if we reach here, the link was enabled and action is 'forward'.
     const groupNote = match.serviceGroup ? ` (${match.serviceGroup})` : '';
     return {
       verdict: 'forwarded',

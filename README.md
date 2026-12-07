@@ -97,7 +97,9 @@ Two things to get right when hosting under a repository subpath:
 
 The **Graph adapter** (`src/adapters/graph/`) is the key abstraction. Every Graph call goes through it, and every call passes through an audit interceptor that records the endpoint template (never populated URLs — no tenant, user, or policy identifiers). Do not call Graph from components.
 
-> **Note on automated tests.** This project's automated test suite hasn't been published to this repo yet. If you'd like us to share it, please open a GitHub Issue and vote for it.
+> **Note on automated tests.** Focused What-If acquisition regression tests are included; run them with `npm test` and type-check them with `npm run typecheck`. The project's broader automated test suite hasn't been published to this repo yet. If you'd like us to share it, please open a GitHub Issue and vote for it.
+
+See [CHANGELOG.md](CHANGELOG.md) for notable fixes and changes.
 
 ## How to contribute
 

@@ -310,7 +310,10 @@ type IpInterval = [number, number];
  * URL path segment.
  */
 function toHostQuery(query: string): string {
-  let s = query.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//;
+  const input = query.trim().toLowerCase();
+  let s = input.replace(scheme, '');
+  if (scheme.test(input)) return s.split(/[/?#]/, 1)[0];
   const slash = s.indexOf('/');
   if (slash >= 0 && !/^\d{1,2}$/.test(s.slice(slash + 1))) {
     s = s.slice(0, slash);
@@ -453,7 +456,8 @@ export function globMatches(pattern: string, text: string): boolean {
  */
 function fqdnQueryMatches(q: string, segHost: string, isSuffix: boolean): boolean {
   if (q.length > MAX_HOST_LEN || segHost.length > MAX_HOST_LEN) return false;
-  if (!isSuffix) return globMatches(q, segHost);
+  // Either the query or the configured FQDN may contain a wildcard.
+  if (!isSuffix) return globMatches(q, segHost) || globMatches(segHost, q);
 
   // Query describes the suffix or a subdomain of it.
   if (globMatches(q, segHost) || globMatches(q, `host.${segHost}`)) return true;
@@ -476,8 +480,11 @@ export function matchSegmentDestination(
 ): SegmentMatchReason | null {
   const q = toHostQuery(query);
   if (q === '') return null;
+  // IPv6 is not modeled here; never let it fall through to an FQDN wildcard.
+  if (q.indexOf(':') !== q.lastIndexOf(':')) return null;
+  const hostQuery = q.replace(/:\d+$/, '');
 
-  const qInterval = queryIpInterval(q);
+  const qInterval = queryIpInterval(hostQuery);
   if (qInterval) {
     const segInterval = segmentIpInterval(seg);
     if (!segInterval || !intervalsOverlap(qInterval, segInterval)) return null;
@@ -491,10 +498,12 @@ export function matchSegmentDestination(
   // FQDN-family query.
   const dest = (seg.destinationHost ?? '').toLowerCase();
   if (seg.destinationType === 'fqdn') {
-    return fqdnQueryMatches(q, dest, false) ? 'fqdn' : null;
+    // URL-derived segments may retain an explicit port; plain FQDNs match the host.
+    const nameQuery = dest.includes(':') ? q : hostQuery;
+    return fqdnQueryMatches(nameQuery, dest, false) ? 'fqdn' : null;
   }
   if (seg.destinationType === 'dnsSuffix') {
-    return fqdnQueryMatches(q, dest, true) ? 'dns-suffix' : null;
+    return fqdnQueryMatches(hostQuery, dest, true) ? 'dns-suffix' : null;
   }
   return null;
 }
