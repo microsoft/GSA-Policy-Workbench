@@ -431,12 +431,12 @@ export function globMatches(pattern: string, text: string): boolean {
   let mark = 0;
 
   while (ti < t.length) {
-    if (pi < p.length && (p[pi] === t[ti] || p[pi] === '?')) {
-      pi++;
-      ti++;
-    } else if (pi < p.length && p[pi] === '*') {
+    if (pi < p.length && p[pi] === '*') {
       star = pi++;
       mark = ti;
+    } else if (pi < p.length && (p[pi] === t[ti] || p[pi] === '?')) {
+      pi++;
+      ti++;
     } else if (star >= 0) {
       pi = star + 1;
       ti = ++mark;
@@ -483,6 +483,13 @@ export function matchSegmentDestination(
   // IPv6 is not modeled here; never let it fall through to an FQDN wildcard.
   if (q.indexOf(':') !== q.lastIndexOf(':')) return null;
   const hostQuery = q.replace(/:\d+$/, '');
+  const dest = (seg.destinationHost ?? '').toLowerCase();
+
+  // URL-derived segments retain their port, including IP-literal hosts.
+  // Compare them before classifying the port-stripped query as an IP interval.
+  if (seg.destinationType === 'fqdn' && dest.includes(':')) {
+    return fqdnQueryMatches(q, dest, false) ? 'fqdn' : null;
+  }
 
   const qInterval = queryIpInterval(hostQuery);
   if (qInterval) {
@@ -496,11 +503,8 @@ export function matchSegmentDestination(
   }
 
   // FQDN-family query.
-  const dest = (seg.destinationHost ?? '').toLowerCase();
   if (seg.destinationType === 'fqdn') {
-    // URL-derived segments may retain an explicit port; plain FQDNs match the host.
-    const nameQuery = dest.includes(':') ? q : hostQuery;
-    return fqdnQueryMatches(nameQuery, dest, false) ? 'fqdn' : null;
+    return fqdnQueryMatches(hostQuery, dest, false) ? 'fqdn' : null;
   }
   if (seg.destinationType === 'dnsSuffix') {
     return fqdnQueryMatches(hostQuery, dest, true) ? 'dns-suffix' : null;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ForwardingProfile, ForwardingRule } from '../../src/model/definitions/ForwardingProfile.definition';
 import type { SecurityProfile } from '../../src/model/definitions/SecurityProfile.definition';
-import { matchSegmentDestination, type SegmentRow } from '../../src/ui/private/privateAccessRows';
+import { globMatches, matchSegmentDestination, type SegmentRow } from '../../src/ui/private/privateAccessRows';
 import { evaluateAcquisition, resolveEffective } from '../../src/ui/whatif/effectivePolicy';
 
 function fqdnRule(value: string, action = 'forward'): ForwardingRule {
@@ -47,8 +47,19 @@ function segment(destinationHost: string, destinationType = 'fqdn'): SegmentRow 
 }
 
 describe('configured FQDN wildcards', () => {
+  it('treats a pattern star as a wildcard even when the text starts with a star', () => {
+    expect(globMatches('*', '*.example.com')).toBe(true);
+    expect(globMatches('*.example.com', '*.sub.example.com')).toBe(true);
+    expect(globMatches('*.example.com', '*.unrelated.com')).toBe(false);
+  });
+
   it.each([
     ['*', 'example.test', 'fqdn'],
+    ['*', '*.example.com', 'fqdn'],
+    ['*.example.com', '*', 'fqdn'],
+    ['*', 'https://*.example.com:443/path', 'fqdn'],
+    ['*.example.com', '*.sub.example.com', 'fqdn'],
+    ['*.example.com', '*.unrelated.com', null],
     ['*.example.test', 'app.example.test', 'fqdn'],
     ['*.example.test', ' HTTPS://APP.EXAMPLE.TEST/path ', 'fqdn'],
     ['app.example.test', '*.example.test', 'fqdn'],
@@ -68,6 +79,7 @@ describe('configured FQDN wildcards', () => {
     expect(matchSegmentDestination(segment('example.test', 'dnsSuffix'), 'app.example.test')).toBe('dns-suffix');
     expect(matchSegmentDestination(segment('example.test', 'dnsSuffix'), '*.example.test')).toBe('dns-suffix');
     expect(matchSegmentDestination(segment('*'), '203.0.113.8')).toBeNull();
+    expect(matchSegmentDestination(segment('*'), 'https://203.0.113.8:8443/path')).toBeNull();
     expect(matchSegmentDestination(segment('0.0.0.0/0', 'ipRangeCidr'), 'example.test')).toBeNull();
     expect(matchSegmentDestination(segment('0.0.0.0/0', 'ipRangeCidr'), '203.0.113.8')).toBe('cidr');
     expect(matchSegmentDestination(segment('203.0.113.8', 'ip'), '203.0.113.0/24')).toBe('ip');
@@ -75,7 +87,7 @@ describe('configured FQDN wildcards', () => {
 });
 
 describe('Default Acquire What-If analysis', () => {
-  it.each(['example.test', 'https://example.test/path', '203.0.113.8', 'https://203.0.113.8:443/path'])(
+  it.each(['example.test', '*.example.com', 'https://*.example.com:443/path', 'https://example.test/path', '203.0.113.8', 'https://203.0.113.8:443/path'])(
     'recognizes the catch-all for %s without a traffic-escape warning',
     (destination) => {
       const profile = internetProfile([
@@ -101,6 +113,7 @@ describe('Default Acquire What-If analysis', () => {
   it.each([
     ['app.example.test', 'app.example.test'],
     ['*.example.test', 'app.example.test'],
+    ['*.example.test', '*.sub.example.test'],
     ['app.example.test', 'https://app.example.test:443/path'],
     ['*.example.test', 'https://app.example.test:443/path'],
     ['app.example.test', 'https://app.example.test/24'],
@@ -160,6 +173,41 @@ describe('Default Acquire What-If analysis', () => {
       .toMatchObject({ verdict: 'forwarded', isEscape: false, match: { ruleId: 'url-with-port' } });
     expect(evaluateAcquisition([profile], 'internet', 'https://proxy.example.test:8444/path'))
       .toMatchObject({ verdict: 'unmatched', isEscape: true });
+  });
+
+  it.each([
+    'https://203.0.113.0:8443/path',
+    'https://203.0.113.0:8443?query=1#fragment',
+    '203.0.113.0:8443',
+  ])('preserves IP URL bypass precedence for %s without broadening the URL match', (query) => {
+    const bypass: ForwardingRule = {
+      id: 'ip-url-bypass',
+      action: 'bypass',
+      ruleType: 'url',
+      destinations: [{
+        '@odata.type': '#microsoft.graph.networkaccess.url',
+        value: 'https://203.0.113.0:8443/path',
+      }],
+    };
+    const catchAll: ForwardingRule = {
+      id: 'ipv4-catch-all',
+      action: 'forward',
+      ruleType: 'ipSubnet',
+      destinations: [{ '@odata.type': '#microsoft.graph.networkaccess.ipSubnet', value: '0.0.0.0/0' }],
+    };
+    for (const rules of [[bypass, catchAll], [catchAll, bypass]]) {
+      const profile = internetProfile(rules);
+      expect(resolveEffective([], [], { destination: query }, [profile]).acquisition)
+        .toMatchObject({ verdict: 'bypassed', isEscape: true, match: { ruleId: 'ip-url-bypass' } });
+      for (const nonmatch of [
+        'https://203.0.113.0:8444/path',
+        'https://203.0.113.1:8443/path',
+        '203.0.113.0',
+      ]) {
+        expect(evaluateAcquisition([profile], 'internet', nonmatch))
+          .toMatchObject({ verdict: 'forwarded', isEscape: false, match: { ruleId: 'ipv4-catch-all' } });
+      }
+    }
   });
 
   it('treats a disabled service group as bypass without changing captured rules', () => {
