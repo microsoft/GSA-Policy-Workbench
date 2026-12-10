@@ -310,7 +310,10 @@ type IpInterval = [number, number];
  * URL path segment.
  */
 function toHostQuery(query: string): string {
-  let s = query.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//;
+  const input = query.trim().toLowerCase();
+  let s = input.replace(scheme, '');
+  if (scheme.test(input)) return s.split(/[/?#]/, 1)[0];
   const slash = s.indexOf('/');
   if (slash >= 0 && !/^\d{1,2}$/.test(s.slice(slash + 1))) {
     s = s.slice(0, slash);
@@ -428,12 +431,12 @@ export function globMatches(pattern: string, text: string): boolean {
   let mark = 0;
 
   while (ti < t.length) {
-    if (pi < p.length && (p[pi] === t[ti] || p[pi] === '?')) {
-      pi++;
-      ti++;
-    } else if (pi < p.length && p[pi] === '*') {
+    if (pi < p.length && p[pi] === '*') {
       star = pi++;
       mark = ti;
+    } else if (pi < p.length && (p[pi] === t[ti] || p[pi] === '?')) {
+      pi++;
+      ti++;
     } else if (star >= 0) {
       pi = star + 1;
       ti = ++mark;
@@ -453,7 +456,8 @@ export function globMatches(pattern: string, text: string): boolean {
  */
 function fqdnQueryMatches(q: string, segHost: string, isSuffix: boolean): boolean {
   if (q.length > MAX_HOST_LEN || segHost.length > MAX_HOST_LEN) return false;
-  if (!isSuffix) return globMatches(q, segHost);
+  // Either the query or the configured FQDN may contain a wildcard.
+  if (!isSuffix) return globMatches(q, segHost) || globMatches(segHost, q);
 
   // Query describes the suffix or a subdomain of it.
   if (globMatches(q, segHost) || globMatches(q, `host.${segHost}`)) return true;
@@ -476,8 +480,18 @@ export function matchSegmentDestination(
 ): SegmentMatchReason | null {
   const q = toHostQuery(query);
   if (q === '') return null;
+  // IPv6 is not modeled here; never let it fall through to an FQDN wildcard.
+  if (q.indexOf(':') !== q.lastIndexOf(':')) return null;
+  const hostQuery = q.replace(/:\d+$/, '');
+  const dest = (seg.destinationHost ?? '').toLowerCase();
 
-  const qInterval = queryIpInterval(q);
+  // URL-derived segments retain their port, including IP-literal hosts.
+  // Compare them before classifying the port-stripped query as an IP interval.
+  if (seg.destinationType === 'fqdn' && dest.includes(':')) {
+    return fqdnQueryMatches(q, dest, false) ? 'fqdn' : null;
+  }
+
+  const qInterval = queryIpInterval(hostQuery);
   if (qInterval) {
     const segInterval = segmentIpInterval(seg);
     if (!segInterval || !intervalsOverlap(qInterval, segInterval)) return null;
@@ -489,12 +503,11 @@ export function matchSegmentDestination(
   }
 
   // FQDN-family query.
-  const dest = (seg.destinationHost ?? '').toLowerCase();
   if (seg.destinationType === 'fqdn') {
-    return fqdnQueryMatches(q, dest, false) ? 'fqdn' : null;
+    return fqdnQueryMatches(hostQuery, dest, false) ? 'fqdn' : null;
   }
   if (seg.destinationType === 'dnsSuffix') {
-    return fqdnQueryMatches(q, dest, true) ? 'dns-suffix' : null;
+    return fqdnQueryMatches(hostQuery, dest, true) ? 'dns-suffix' : null;
   }
   return null;
 }
